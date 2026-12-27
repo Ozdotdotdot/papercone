@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 PI="${1:-moode@moode}"
 DEST=/opt/jukebox-shaders
 
+ssh "$PI" "sudo install -d -o \$(id -un) -g \$(id -gn) $DEST"
+
 # The Pi's shaders folder mirrors the repo, so a shader deleted here disappears there too.
 rsync -a --delete shaders/ "$PI:$DEST/shaders/"
 rsync -a server/ renderer/ "$PI:$DEST/"
@@ -24,6 +26,7 @@ showing=$(curl -s http://127.0.0.1:8090/api/shaders |
 jukebox-viz off >/dev/null
 mv glviz.new glviz
 sudo systemctl daemon-reload
+sudo systemctl enable -q jukebox-shaders
 sudo systemctl restart jukebox-shaders
 for _ in $(seq 40); do curl -sf http://127.0.0.1:8090/api/shaders >/dev/null && break; sleep 0.25; done
 [ -n "$showing" ] && curl -s "http://127.0.0.1:8090/api/shader/select/$showing" >/dev/null

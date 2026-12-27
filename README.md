@@ -1,8 +1,8 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Lowlight
+# Papercone
 
-Audio-reactive shaders for a dark room, running full screen at 1080p60 on a Raspberry Pi 4 with [moOde](https://moodeaudio.org).
+Music visualizers that look like cut paper, made for a dark room. They take their colours from the album cover, follow the left and right speakers separately, and run full screen at 1080p60 on a Raspberry Pi 4 with [moOde](https://moodeaudio.org).
 
 ![Two Speakers, Paper Dusk, Moonwake and Mitosis, captured on the Pi](assets/ambient.jpg)
 
@@ -11,7 +11,7 @@ Audio-reactive shaders for a dark room, running full screen at 1080p60 on a Rasp
 | # | Title | Author | Notes |
 |---|---|---|---|
 | 1 | Two Speakers | Claude Opus 5.6 | Default. Paper rings spread from each speaker, following its own channel |
-| 2 | Paper Dusk | Claude Opus 5.6 | Cut-paper hills and clouds; each hill rises with one part of the spectrum. Keeps its own colours |
+| 2 | Paper Dusk | Claude Opus 5.6 | Cut-paper hills and clouds; each hill rises with one part of the spectrum |
 | 3 | Moonwake | Claude Opus 5.6 | Music drifts toward you as light on the water; a lantern on each shore follows its speaker |
 | 4 | Mitosis | Claude Opus 5.6 | Cells of banded paper drift, touch and fuse; beats roll outward from each nucleus |
 | 5 | Bias Cut | GPT-6.2 Astra | |
@@ -22,20 +22,36 @@ Audio-reactive shaders for a dark room, running full screen at 1080p60 on a Rasp
 
 Shaders play in filename order, and the first is the default. Retired ones (Bioluminescent Caustics, Prismatic Glass Tides, Lacuna, Skyspace, Tallow) are in the git history.
 
-## How it fits together
+## The renderer
 
-- `renderer/glviz.c`: the renderer. It captures audio from ALSA, runs the FFT, and draws with OpenGL ES 3.0. Written with Gemini 4 Neon.
-- `server/server.py`: HTTP control on port 8090, four album colours from the cover art (`GET /api/colors`), and the track name overlay. `index.html` is an older browser version that no longer works, because the server dropped its WebSocket.
+`renderer/glviz.c` is one C file that captures audio, analyses it and draws. It was first written with Gemini 4 Neon.
+
+- **Fast.** It reads ALSA directly in 1.5 ms steps on its own thread, and picks up the newest audio just before drawing each frame.
+- **Stereo.** Shaders get the left and right channels separately, so a picture can follow the speakers on either side of it.
+- **Remembers.** Shaders can look up any moment in the last 8 seconds. That is how a beat can start at a speaker and roll across the screen.
+- **Cheap enough for a Pi 4.** Slow shaders can draw a quarter of their pixels each frame and still fill 1080p at 60 frames a second.
+
+Around it:
+
+- `server/server.py`: HTTP control on port 8090, four colours from the album cover (`GET /api/colors`), and the track name overlay. `index.html` is an older browser version that no longer works, because the server dropped its WebSocket.
 - `bin/jukebox-viz`: `on`, `off`, `toggle`, `next`, `prev`, `select <id>`. Home Assistant calls this or the HTTP API.
-- `bin/jukebox-cec`: HDMI-CEC control for the TV and Blu-ray player.
+- `bin/jukebox-cec`: HDMI-CEC control for one particular TV, receiver and Blu-ray player. Its addresses are specific to that setup.
 
-On the Pi everything lives in `/opt/jukebox-shaders`. The installed names still say "jukebox" because Home Assistant depends on them.
+## Setup
+
+This was built for one Raspberry Pi 4 running moOde 10, and has not been tried on a fresh install. You need:
+
+- ALSA Loopback turned on in moOde, which is where the audio comes from
+- `sudo apt install gcc rsync libsdl2-dev libgles-dev libasound2-dev python3-numpy python3-pil`
+- A display already running X, which moOde's local display provides. `jukebox-viz` expects the second HDMI port and falls back to 1080p
+
+Then run `./deploy.sh user@your-pi`. It installs to `/opt/jukebox-shaders`; the installed names still say "jukebox" because Home Assistant depends on them. The service runs as the user `moode`.
 
 ## Working on it
 
 ```sh
 ./deploy.sh                       # copy to the Pi, build there, restart
-tools/bench.sh 01_two_speakers          # real frame rate on the Pi (shows on the TV)
+tools/bench.sh 01_two_speakers    # real frame rate on the Pi (shows on the TV)
 
 # Preview on this machine, against a real track
 uv run --with moderngl --with numpy --with pillow \
@@ -86,3 +102,7 @@ The TV sits between two warm lamps and two speakers, above a rust, ochre and cre
 - [glslViewer](https://github.com/patriciogonzalezvivo/glslViewer): runs GLSL files from the console, including on a Pi.
 - [Vibe](https://www.linuxlinks.com/vibe-wayland-music-visualizer-shader-player/): audio-reactive WGSL and GLSL shaders for Wayland desktops.
 - [cava](https://github.com/karlstav/cava) and [GLava](https://github.com/jarcode-foss/glava): spectrum bars, on the terminal and the desktop.
+
+## License
+
+[MIT](LICENSE)
