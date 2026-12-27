@@ -1,6 +1,7 @@
 #version 300 es
 // TITLE: Opalescent Veil
 // AUTHOR: Muse Wonder
+// CALM
 // RENDER_MODE: cb4
 precision highp float;
 
@@ -85,5 +86,6 @@ void main() {
 
     col *= 1.0 - 0.42 * min(r2 * 0.62, 1.0);
     col = (col * 1.12) / (1.0 + col * 0.68);
+    col *= 0.68; // dimmed for a dark room
     fragColor = vec4(col, 1.0);
 }

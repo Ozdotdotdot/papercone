@@ -1,6 +1,7 @@
 #version 300 es
 // TITLE: Nocturne Prism
 // AUTHOR: Muse Wonder
+// CALM
 // RENDER_MODE: cb4
 precision highp float;
 
@@ -80,5 +81,6 @@ void main() {
     float vt = clamp((1.55 - r) * 0.76923, 0.0, 1.0);
     col *= 0.24 + 0.76 * (vt * vt * (3.0 - 2.0 * vt));
     col = col / (0.945 + col * 0.65);
+    col *= 0.70; // dimmed for a dark room
     fragColor = vec4(col, 1.0);
 }

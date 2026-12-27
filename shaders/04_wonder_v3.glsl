@@ -1,6 +1,7 @@
 #version 300 es
 // TITLE: Prismatic Glass Tides
 // AUTHOR: Muse Wonder
+// CALM
 // RENDER_MODE: cb4
 precision highp float;
 
@@ -138,5 +139,6 @@ void main() {
     float vt = clamp((1.48 - r) * 0.79365, 0.0, 1.0);
     col *= 0.26 + 0.74 * (vt * vt * (3.0 - 2.0 * vt));
     col = col / (0.935 + col * 0.68);
+    col *= 0.60; // dimmed for a dark room
     fragColor = vec4(col, 1.0);
 }

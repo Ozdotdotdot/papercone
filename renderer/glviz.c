@@ -590,8 +590,47 @@ typedef struct {
     time_t mtime;
     GLuint prog;
     RenderMode mode;
+    int calm; // "// CALM" in the source: feed this shader softened bass/mid/high/energy/beat/flux
     GLint u_res, u_jitter, u_time, u_bass, u_mid, u_high, u_energy, u_beat, u_flux, u_c1, u_c2, u_audio, u_sincos;
+    GLint u_bands, u_level, u_flow;
 } ShaderProg;
+
+// ---------------- Slow signals for ambient shaders ----------------
+// The envelopes above attack in ~3 ms, which reads as flicker in a dark room. These are the same
+// spectrum smoothed over roughly a second, for shaders that should swell instead of jump:
+//   u_bands  two vec4s, 8 bands low to high, each 0..1 relative to its own recent peak
+//   u_level  overall loudness, 0..1, several seconds of smoothing
+//   u_flow   a clock in seconds that runs at 0.4x in silence and 1x in loud music
+// Keep in step with tools/preview.py, which reimplements this for offline rendering.
+#define SLOW_BANDS 8
+typedef struct {
+    float peak[SLOW_BANDS];
+    float band[SLOW_BANDS];
+    float level;
+    double flow;
+    float calm[6]; // bass, mid, high, energy, beat, flux
+} SlowState;
+
+static float ease_to(float cur, float target, float dt, float attack, float release) {
+    return cur + (target - cur) * (1.0f - expf(-dt / (target > cur ? attack : release)));
+}
+
+static void slow_update(SlowState *s, const uint8_t fft[64], const float fast[6], float dt) {
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    for (int i = 0; i < SLOW_BANDS; i++) {
+        float v = 0.0f;
+        for (int k = 0; k < 8; k++) v += fft[i * 8 + k];
+        v /= 8.0f * 255.0f;
+        s->peak[i] = ease_to(s->peak[i], v, dt, 0.4f, 14.0f);
+        float rel = v / (s->peak[i] > 0.10f ? s->peak[i] : 0.10f);
+        if (rel > 1.0f) rel = 1.0f;
+        s->band[i] = ease_to(s->band[i], rel * rel, dt, 0.22f, 1.1f);
+    }
+    s->level = ease_to(s->level, fast[3], dt, 1.8f, 3.5f);
+    s->flow += dt * (0.4 + 0.6 * s->level);
+    for (int i = 0; i < 6; i++) s->calm[i] = ease_to(s->calm[i], fast[i] * (i < 4 ? 1.0f : 0.6f), dt, 0.18f, 0.80f);
+}
 
 static ShaderProg g_cache[MAX_CACHED_SHADERS];
 static int g_cache_n = 0;
@@ -615,6 +654,7 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
         return 0;
     }
     RenderMode rm = force_direct ? MODE_DIRECT : parse_render_mode(frag_src);
+    int calm = strstr(frag_src, "\n// CALM") != NULL;
 
     char vpath[512];
     snprintf(vpath, sizeof(vpath), "%s", frag_path);
@@ -638,6 +678,7 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
     out->mtime    = mt;
     out->prog     = p;
     out->mode     = rm;
+    out->calm     = calm;
     out->u_res    = glGetUniformLocation(p, "u_resolution");
     out->u_jitter = glGetUniformLocation(p, "u_jitter");
     out->u_time   = glGetUniformLocation(p, "u_time");
@@ -651,6 +692,9 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
     out->u_c2     = glGetUniformLocation(p, "u_color2");
     out->u_audio  = glGetUniformLocation(p, "u_audio");
     out->u_sincos = glGetUniformLocation(p, "u_sincos");
+    out->u_bands  = glGetUniformLocation(p, "u_bands");
+    out->u_level  = glGetUniformLocation(p, "u_level");
+    out->u_flow   = glGetUniformLocation(p, "u_flow");
 
     glUseProgram(p);
     if (out->u_audio >= 0)  glUniform1i(out->u_audio, 0);
@@ -753,7 +797,7 @@ static void dump_framebuffer_ppm(int w, int h) {
 
 static void bind_shader_uniforms(const ShaderProg *sp, int dw, int dh, float t,
                                  float b, float m, float h, float e, float bt, float fx,
-                                 const float c1[3], const float c2[3]) {
+                                 const float c1[3], const float c2[3], const SlowState *slow) {
     if (sp->u_res >= 0)    glUniform2f(sp->u_res, (float)dw, (float)dh);
     if (sp->u_time >= 0)   glUniform1f(sp->u_time, t);
     if (sp->u_bass >= 0)   glUniform1f(sp->u_bass, b);
@@ -764,6 +808,9 @@ static void bind_shader_uniforms(const ShaderProg *sp, int dw, int dh, float t,
     if (sp->u_flux >= 0)   glUniform1f(sp->u_flux, fx);
     if (sp->u_c1 >= 0)     glUniform3fv(sp->u_c1, 1, c1);
     if (sp->u_c2 >= 0)     glUniform3fv(sp->u_c2, 1, c2);
+    if (sp->u_bands >= 0)  glUniform4fv(sp->u_bands, 2, slow->band);
+    if (sp->u_level >= 0)  glUniform1f(sp->u_level, slow->level);
+    if (sp->u_flow >= 0)   glUniform1f(sp->u_flow, (float)fmod(slow->flow, 36000.0));
 }
 
 int main(int argc, char **argv) {
@@ -955,7 +1002,13 @@ int main(int argc, char **argv) {
     float tc1[3] = {0.16f, 0.48f, 0.72f}, tc2[3] = {0.88f, 0.42f, 0.28f};
     uint32_t cur_seq = 0, cur_hud_seq = 0, last_audio_seq = 0;
 
+    uint8_t fft_snap[64];
+    memset(fft_snap, 0, sizeof(fft_snap));
+    SlowState slow;
+    memset(&slow, 0, sizeof(slow));
+
     double t0 = now_sec();
+    double slow_t = t0;
     double fps_t = t0;
     double prev_frame_t = t0;
     double max_dt = 0.0;
@@ -1060,7 +1113,7 @@ int main(int argc, char **argv) {
 
         // LATE-LATCH freshest < 2.9 ms native C ALSA + FFT snapshot right before draw!
         float b, m, h, e, bt, fx;
-        uint8_t fft_snap[64], wave_snap[64];
+        uint8_t wave_snap[64];
         uint32_t a_seq, a_xruns;
         double a_ts, a_hop;
         pthread_mutex_lock(&g_audio.mtx);
@@ -1089,6 +1142,13 @@ int main(int argc, char **argv) {
         double draw_start = now_sec();
         if (a_ts > 0.0) audio_age_sum += (draw_start - a_ts) * 1000.0;
         float tf = (float)fmod(draw_start - t0, 36000.0);
+        const float fast[6] = {b, m, h, e, bt, fx};
+        slow_update(&slow, fft_snap, fast, (float)(draw_start - slow_t));
+        slow_t = draw_start;
+        if (sp && sp->calm) {
+            b = slow.calm[0]; m = slow.calm[1]; h = slow.calm[2];
+            e = slow.calm[3]; bt = slow.calm[4]; fx = slow.calm[5];
+        }
 
         // Harvest 3-frame-old hardware GPU timer query (zero stall!)
         int q_cur = (int)(frame_idx & 3u);
@@ -1120,14 +1180,14 @@ int main(int argc, char **argv) {
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 glViewport(0, 0, dw, dh);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
                 if (sp->u_jitter >= 0) glUniform2f(sp->u_jitter, 0.0f, 0.0f);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             } else if (sp->mode == MODE_CB2) {
                 glBindFramebuffer(GL_FRAMEBUFFER, atlas_fbo);
                 glEnable(GL_SCISSOR_TEST);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
                 if (warmup_needed) {
                     for (int ox = 0; ox < 2; ox++) {
                         glScissor(ox * half_w, 0, half_w, dh);
@@ -1153,7 +1213,7 @@ int main(int argc, char **argv) {
                 glBindFramebuffer(GL_FRAMEBUFFER, atlas_fbo);
                 glEnable(GL_SCISSOR_TEST);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
                 if (warmup_needed) {
                     for (int q = 0; q < 4; q++) {
                         int ox = bayer_ox[q], oy = bayer_oy[q];
