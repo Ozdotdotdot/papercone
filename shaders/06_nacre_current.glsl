@@ -2,9 +2,10 @@
 // TITLE: Nacre Current
 // AUTHOR: GPT-6.2 Sol
 // RENDER_MODE: cb2
+// CALM
 precision highp float;
 
-uniform sampler2D u_audio;
+uniform float u_level;
 uniform sampler2D u_sincos;
 
 in vec2 v_flow_uv;
@@ -33,8 +34,6 @@ float invSmooth(float a, float invSpan, float x) {
 }
 
 void main() {
-    float fft = texture(u_audio, vec2(v_aux.x, 0.25)).r;
-
     vec2 flow = vec2(
         texture(u_sincos, vec2(v_flow_uv.x, 0.5)).r,
         texture(u_sincos, vec2(v_flow_uv.y, 0.5)).r
@@ -76,7 +75,7 @@ void main() {
 
     float dye = 0.50 + 0.32 * flow.y + 0.18 * crest.x;
     float body = 0.35 + dot(crest, vec3(0.106, 0.070, 0.024)) + 0.25 * softFocus + 0.28 * wash;
-    float transmission = body * (v_k1.z + 0.16 * fft);
+    float transmission = body * (v_k1.z + 0.16 * u_level);
 
     vec3 col = vec3(0.012, 0.020, 0.050);
     col += (v_jade + v_dv * dye) * transmission;

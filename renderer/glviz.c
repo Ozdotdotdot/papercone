@@ -873,7 +873,7 @@ static void bind_shader_uniforms(const ShaderProg *sp, int dw, int dh, float t,
 }
 
 int main(int argc, char **argv) {
-    const char *init_shader = (argc > 1) ? argv[1] : "/opt/jukebox-shaders/shaders/00_bias_cut.glsl";
+    const char *init_shader = (argc > 1) ? argv[1] : "/opt/jukebox-shaders/shaders/01_two_speakers.glsl";
     int req_w = (argc > 2) ? atoi(argv[2]) : 1920;
     int req_h = (argc > 3) ? atoi(argv[3]) : 1080;
 

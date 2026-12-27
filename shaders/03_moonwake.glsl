@@ -68,13 +68,13 @@ void main() {
                                   - 0.08 * smoothstep(-px, px, 0.030 - length(v_p - MOON - vec2(0.045, -0.020))));
         col = mix(face, col, smoothstep(-px, px, d));
 
-        // Three clouds on slow, separate drifts
-        float c1 = cloud(v_p - vec2(mod(u_flow * 0.0060 + 0.95, 2.8) - 1.4, 0.115), 0.36, 0.044, 1.0);
-        float c2 = cloud(v_p - vec2(mod(u_flow * 0.0042 + 2.05, 2.8) - 1.4, 0.235), 0.27, 0.036, 4.0);
-        float c3 = cloud(v_p - vec2(mod(u_flow * 0.0085 + 1.75, 2.8) - 1.4, 0.045), 0.46, 0.034, 2.5);
+        // Three clouds that sway in place. Only the tip of one ever brushes the moon.
+        float c1 = cloud(v_p - vec2(-0.470 + 0.045 * sin(u_flow * 0.045), 0.115), 0.36, 0.044, 1.0);
+        float c2 = cloud(v_p - vec2( 0.560 + 0.060 * sin(u_flow * 0.032 + 2.0), 0.255), 0.27, 0.036, 4.0);
+        float c3 = cloud(v_p - vec2( 0.640 + 0.075 * sin(u_flow * 0.038 + 4.0), 0.060), 0.46, 0.034, 2.5);
         col = mix(v_cloud * 0.80, col, smoothstep(-px, px, c2));
         col = mix(v_cloud, col, smoothstep(-px, px, c1));
-        col = mix(v_cloud * 0.66, col, smoothstep(-px, px, c3));
+        col = mix(v_cloud * 0.85, col, smoothstep(-px, px, c3));
 
         // Headlands, one each side, with a lantern on the nearer slope
         float ax = abs(v_p.x);

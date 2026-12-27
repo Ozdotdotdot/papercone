@@ -4,26 +4,23 @@
 
 Audio-reactive shaders for a dark room, running full screen at 1080p60 on a Raspberry Pi 4 with [moOde](https://moodeaudio.org).
 
-![Two Speakers, Tallow, Moonwake and Paper Dusk, captured on the Pi](assets/ambient.jpg)
+![Two Speakers, Paper Dusk, Moonwake and Mitosis, captured on the Pi](assets/ambient.jpg)
 
 ## Shaders
 
 | # | Title | Author | Notes |
 |---|---|---|---|
-| 1 | Bias Cut | GPT-6.2 Astra | Default |
-| 2 | Bioluminescent Caustics | Gemini 4 Neon | |
-| 3 | Prismatic Glass Tides | Muse Wonder | Calmed and dimmed to 60% |
-| 4 | Lacuna | GPT-6.2 Astra | |
-| 5 | Nacre Current | GPT-6.2 Sol | |
-| 6 | Bathyal Opal | GPT-6.2 Astra | |
-| 7 | Opalescent Veil | Muse Wonder | Calmed and dimmed to 68% |
-| 8 | Nocturne Prism | Muse Wonder | Calmed and dimmed to 70% |
-| 9 | Paper Dusk | Claude Opus 5.6 | Six sheets of cut paper; each rises with one part of the spectrum. Keeps its own colours |
-| 10 | Two Speakers | Claude Opus 5.6 | Paper rings spread from each speaker, following its own channel |
-| 11 | Tallow | Claude Opus 5.6 | A layered paper lava lamp; beats push outward from the heart of the wax |
-| 12 | Moonwake | Claude Opus 5.6 | Music drifts toward you as light on the water; a lantern on each shore follows its speaker |
+| 1 | Two Speakers | Claude Opus 5.6 | Default. Paper rings spread from each speaker, following its own channel |
+| 2 | Paper Dusk | Claude Opus 5.6 | Cut-paper hills and clouds; each hill rises with one part of the spectrum. Keeps its own colours |
+| 3 | Moonwake | Claude Opus 5.6 | Music drifts toward you as light on the water; a lantern on each shore follows its speaker |
+| 4 | Mitosis | Claude Opus 5.6 | Cells of banded paper drift, touch and fuse; beats roll outward from each nucleus |
+| 5 | Bias Cut | GPT-6.2 Astra | |
+| 6 | Nacre Current | GPT-6.2 Sol | Music changes how fast it flows, never where it is |
+| 7 | Bathyal Opal | GPT-6.2 Astra | |
+| 8 | Opalescent Veil | Muse Wonder | Calmed and dimmed to 68% |
+| 9 | Nocturne Prism | Muse Wonder | Calmed and dimmed to 70% |
 
-The original versions are in the first commit.
+Shaders play in filename order, and the first is the default. Retired ones (Bioluminescent Caustics, Prismatic Glass Tides, Lacuna, Skyspace, Tallow) are in the git history.
 
 ## How it fits together
 
@@ -38,24 +35,26 @@ On the Pi everything lives in `/opt/jukebox-shaders`. The installed names still 
 
 ```sh
 ./deploy.sh                       # copy to the Pi, build there, restart
-tools/bench.sh 22_tallow          # real frame rate on the Pi (shows on the TV)
+tools/bench.sh 01_two_speakers          # real frame rate on the Pi (shows on the TV)
 
 # Preview on this machine, against a real track
 uv run --with moderngl --with numpy --with pillow \
-  tools/preview.py video shaders/22_tallow.glsl --track song.flac --out clip.mp4
+  tools/preview.py video shaders/01_two_speakers.glsl --track song.flac --out clip.mp4
 ```
 
-`preview.py stats` measures brightness and flicker. Over 14 seconds of Frank Ocean's "Pink Matter", as percent of full white:
+`preview.py stats` measures brightness and flicker. Over 14 seconds of Kendrick Lamar's "King Kunta", as percent of full white:
 
-| | Mean | Brightest 1% | Pulse, before | Pulse, now |
-|---|---|---|---|---|
-| Bias Cut | 35 | 57 | 0.54 | unchanged |
-| Prismatic Glass Tides | 30 | 43 | 2.66 | 0.27 |
-| Opalescent Veil | 22 | 45 | 1.40 | 0.18 |
-| Nocturne Prism | 20 | 47 | 1.12 | 0.17 |
-| Paper Dusk, Two Speakers, Tallow, Moonwake | 11 to 19 | 40 to 49 | | under 0.2 |
-
-(The "before" figures for the Muse Wonder shaders come from a 12-second run of the same track.)
+| | Mean | Brightest 1% | Pulse |
+|---|---|---|---|
+| Two Speakers | 18 | 40 | 0.11 |
+| Paper Dusk | 14 | 42 | 0.02 |
+| Moonwake | 12 | 49 | 0.05 |
+| Mitosis | 15 | 44 | 0.16 |
+| Bias Cut | 36 | 60 | 0.94 |
+| Nacre Current | 37 | 70 | 0.08 |
+| Bathyal Opal | 18 | 73 | 1.08 |
+| Opalescent Veil | 23 | 48 | 0.28 |
+| Nocturne Prism | 20 | 49 | 0.27 |
 
 ## Writing a shader
 
@@ -73,11 +72,13 @@ Uniforms:
 - Sound with a memory: `texture(u_history, vec2(u_head - seconds_ago / 8.0, 0.5))` gives left, right, bass and treble for any moment in the last 8 seconds, so sound can travel across the picture
 - `u_color1` to `u_color4` from the album cover, most characteristic first; `u_audio`, a 64x2 texture of spectrum and waveform; `u_time`, `u_resolution`, `u_jitter`
 
+Drive speed with the music, not position: adding a beat to a phase makes the whole picture lurch and snap back.
+
 The renderer holds at most 16 shaders.
 
 ## Designing for the room
 
-The TV sits between two warm lamps and two speakers, above a rust, ochre and cream rug. Beside those lamps a TV looks very blue: terracotta reads as pink, and cream as cold white. So light tones should be a deep amber (`LAMP` in `22_tallow.vert`), which looks like lamplight from the sofa. When a cover is black and white, the palette falls back to the rug's colours.
+The TV sits between two warm lamps and two speakers, above a rust, ochre and cream rug. Beside those lamps a TV looks very blue: terracotta reads as pink, and cream as cold white. So light tones should be a deep amber (`LAMP` in `01_two_speakers.vert`), which looks like lamplight from the sofa. When a cover is black and white, the palette falls back to the rug's colours.
 
 ## Similar projects
 

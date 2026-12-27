@@ -9,7 +9,7 @@ start_viz() {
   xset s off -dpms s noblank 2>/dev/null || true
   if ! running; then
     CUR_JSON=$(curl -s http://127.0.0.1:8090/api/shaders || true)
-    INIT_ID=$(echo "$CUR_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('shaders',[]); i=d.get('current',0)%max(len(s),1); print(s[i]['id'] if s else '00_bias_cut')" 2>/dev/null || echo "00_bias_cut")
+    INIT_ID=$(echo "$CUR_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('shaders',[]); i=d.get('current',0)%max(len(s),1); print(s[i]['id'] if s else '01_two_speakers')" 2>/dev/null || echo "01_two_speakers")
     RES=$(DISPLAY=:0 xrandr | awk '/HDMI-2 connected/{for(i=1;i<=NF;i++) if($i~/^[0-9]+x[0-9]+\+/){split($i,a,"+"); print a[1]; exit}}')
     W=${RES%x*}; H=${RES#*x}
     W=${W:-1920}; H=${H:-1080}
@@ -42,7 +42,7 @@ case "$ACTION" in
     fi
     ;;
   select)
-    curl -s "http://127.0.0.1:8090/api/shader/select/${2:-00_bias_cut}"
+    curl -s "http://127.0.0.1:8090/api/shader/select/${2:-01_two_speakers}"
     running || start_viz
     ;;
   status) running && echo "visualizer=on" || echo "visualizer=off" ;;

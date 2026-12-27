@@ -2,8 +2,8 @@
 """Render a shader offline against a real track, without touching the Pi.
 
     uv run --with moderngl --with numpy --with pillow tools/preview.py stats shaders/*.glsl --track song.flac
-    ... preview.py still shaders/20_paper_dusk.glsl --track song.flac --out still.png
-    ... preview.py video shaders/20_paper_dusk.glsl --track song.flac --out clip.mp4
+    ... preview.py still shaders/02_paper_dusk.glsl --track song.flac --out still.png
+    ... preview.py video shaders/02_paper_dusk.glsl --track song.flac --out clip.mp4
 
 `stats` reports brightness as percent of full white (gamma-encoded, as sent to the TV):
   mean    average over the clip, roughly how much the TV lights the room
