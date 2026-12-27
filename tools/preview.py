@@ -12,32 +12,56 @@
   motion  average change per pixel between those frames
 The audio analysis is a port of audio_thread_fn and slow_update in renderer/glviz.c. Keep them in step.
 """
-import argparse, math, os, re, subprocess
+import argparse, io, math, os, subprocess, sys
 from pathlib import Path
 
 import moderngl
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
+from server import DEFAULT_COLORS, palette_from_image
+
 SR, N, FPS, SUB = 44100, 512, 60, 3
 HOP = SR // (FPS * SUB)
 VERT = "#version 300 es\nin vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }\n"
-PALETTES = {
-    "default": ((0.16, 0.48, 0.72), (0.88, 0.42, 0.28)),
-    "green": ((0.30, 0.62, 0.38), (0.90, 0.78, 0.42)),
-    "red": ((0.86, 0.16, 0.14), (0.24, 0.20, 0.45)),
-    "neon": ((0.95, 0.10, 0.80), (0.10, 0.95, 0.90)),
-}
 
 
 def decode(track, start, secs):
     raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(secs), "-i", track,
                           "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"], capture_output=True, check=True).stdout
-    return np.frombuffer(raw, np.float32).reshape(-1, 2).mean(1)
+    return np.frombuffer(raw, np.float32).reshape(-1, 2)
 
 
-def analyse(x):
+def cover_palette(track):
+    """The colours the Pi would use for this track."""
+    art = subprocess.run(["ffmpeg", "-v", "quiet", "-i", track, "-an", "-frames:v", "1", "-f", "image2pipe",
+                          "-c:v", "png", "-"], capture_output=True).stdout
+    colors = palette_from_image(Image.open(io.BytesIO(art)).convert("RGB")) if art else None
+    return [tuple(c) for c in (colors or DEFAULT_COLORS).values()]
+
+
+def channel_levels(stereo):
+    """RMS above 250 Hz for each channel and hop, with the renderer's envelope."""
+    out = np.zeros((len(stereo) // HOP, 2))
+    for c in range(2):
+        lp, env = 0.0, 0.0
+        for i in range(len(out)):
+            acc = 0.0
+            for v in stereo[i * HOP:(i + 1) * HOP, c].tolist():
+                lp += 0.0344 * (v - lp)
+                acc += (v - lp) ** 2
+            v = math.sqrt(acc / HOP)
+            env += (v - env) * (1 - math.exp(-HOP / SR / (0.015 if v > env else 0.150)))
+            out[i, c] = env
+    return out
+
+
+def analyse(stereo):
     """Return one dict of uniforms per 60 Hz frame."""
+    channels = channel_levels(stereo)
+    x = stereo.mean(1)
+    hist, hist_env, hist_peak, tick = np.zeros((256, 4), np.uint8), np.zeros(4), np.zeros(3), 0
     split = N * 3 // 4
     win = np.concatenate([0.5 - 0.5 * np.cos(np.pi * np.arange(split) / split),
                           0.5 + 0.5 * np.cos(np.pi * np.arange(N - split) / (N - 1 - split))])
@@ -96,8 +120,18 @@ def analyse(x):
             for n in calm:
                 v = beat * 0.6 if n == "beat" else s[n] * (0.6 if n == "flux" else 1.0)
                 calm[n] += (v - calm[n]) * k(0.18 if v > calm[n] else 0.80, dt)
+            now = np.array([*channels[i], s["bass"], s["high"]])
+            top = np.array([now[:2].max(), now[2], now[3]])
+            hist_peak += (top - hist_peak) * np.where(top > hist_peak, k(0.25, dt), k(12.0, dt))
+            rel = np.minimum(now / np.maximum(hist_peak, (0.01, 0.15, 0.10))[[0, 0, 1, 2]], 1) ** 2
+            hist_env += (rel - hist_env) * np.where(rel > hist_env, k(0.05, dt), k(0.22, dt))
+            clock = (len(out) + 1) * dt * 32
+            while tick < int(clock):
+                tick += 1
+                hist[tick % 256] = hist_env * 255
             wave = np.clip(pad[end - 128:end:2] * gain * 0.5 + 0.5, 0, 1)
-            out.append(dict(s, beat=beat, spec=spec.copy(), wave=wave, bands=band.copy(), level=level, flow=flow, calm=dict(calm)))
+            out.append(dict(s, beat=beat, spec=spec.copy(), wave=wave, bands=band.copy(), level=level, flow=flow, calm=dict(calm),
+                            hist=hist.copy(), head=(clock % 256 - 0.5) / 256))
     return out
 
 
@@ -114,11 +148,13 @@ class Renderer:
         self.lut.repeat_y = False
         self.audio = self.gl.texture((64, 2), 4)
         self.audio.repeat_x = self.audio.repeat_y = False
+        self.hist = self.gl.texture((256, 1), 4)
 
     def load(self, path):
         path = Path(path)
         vert = path.with_suffix(".vert")
         self.calm = "\n// CALM" in path.read_text()
+        self.fixed_colors = "\n// FIXED_COLORS" in path.read_text()
         self.prog = self.gl.program(vertex_shader=vert.read_text() if vert.exists() else VERT,
                                     fragment_shader=path.read_text())
         self.vao = self.gl.vertex_array(self.prog, [(self.vbo, "2f", "a_pos")])
@@ -136,6 +172,10 @@ class Renderer:
         self.audio.write(px.tobytes())
         self.audio.use(0)
         self.lut.use(3)
+        self.hist.write(a["hist"].tobytes())
+        self.hist.use(4)
+        self.set("u_history", 4)
+        self.set("u_head", a["head"])
         self.set("u_audio", 0)
         self.set("u_sincos", 3)
         self.set("u_resolution", (self.w, self.h))
@@ -143,9 +183,11 @@ class Renderer:
         self.set("u_time", t)
         for n in ("bass", "mid", "high", "energy", "beat", "flux", "level", "flow"):
             self.set("u_" + n, float(a[n]))
-        self.set("u_bands", [tuple(a["bands"][:4].tolist()), tuple(a["bands"][4:].tolist())])
-        self.set("u_color1", palette[0])
-        self.set("u_color2", palette[1])
+        if "u_bands" in self.prog:  # the compiler drops the second vec4 when a shader never reads it
+            u = self.prog["u_bands"]
+            u.write(a["bands"][:4 * u.array_length].astype("f4").tobytes())
+        for i, c in enumerate(DEFAULT_COLORS.values() if self.fixed_colors else palette):
+            self.set(f"u_color{i + 1}", tuple(c))
         self.vao.render(moderngl.TRIANGLES)
         return np.frombuffer(self.fbo.read(alignment=1), np.uint8).reshape(self.h, self.w, 3)[::-1]
 
@@ -157,7 +199,7 @@ def main():
     ap.add_argument("--track", required=True)
     ap.add_argument("--start", type=float, default=40)
     ap.add_argument("--secs", type=float, default=16)
-    ap.add_argument("--palette", choices=PALETTES, default="default")
+    ap.add_argument("--colors", choices=("cover", "default"), default="cover")
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--clock", type=float, default=60, help="seconds the shader has already been running")
     ap.add_argument("--out", default="preview.png")
@@ -166,7 +208,7 @@ def main():
     frames = analyse(decode(o.track, o.start, o.secs))
     for f in frames:
         f["flow"] += o.clock * 0.75
-    pal = PALETTES[o.palette]
+    pal = cover_palette(o.track) if o.colors == "cover" else [tuple(c) for c in DEFAULT_COLORS.values()]
 
     if o.mode == "stats":
         r = Renderer(320, 180)

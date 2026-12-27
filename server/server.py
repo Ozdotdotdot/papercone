@@ -27,7 +27,9 @@ CURRENT_INDEX = 0
 SHADER_SEQ = 1
 HUD_SEQ = 1
 CURRENT_TRACK = {"artist": "", "title": "", "album": "", "state": "stop"}
-CURRENT_COLORS = {"c1": [0.16, 0.48, 0.72], "c2": [0.88, 0.42, 0.28]}
+# Used when nothing is playing or the cover is black and white: slate, terracotta, ochre, cream (the den rug).
+DEFAULT_COLORS = {"c1": [0.16, 0.48, 0.72], "c2": [0.88, 0.42, 0.28], "c3": [0.80, 0.54, 0.20], "c4": [0.92, 0.80, 0.62]}
+CURRENT_COLORS = DEFAULT_COLORS
 CLIENTS = set()
 UDP_SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 UDP_TARGET = ("127.0.0.1", 8091)
@@ -147,7 +149,7 @@ async def render_hud_async(idx: int):
 
 
 def send_control_packet():
-    """Send tiny 292-byte ControlPacket (magic 'KVIZ') to glviz over loopback UDP :8091."""
+    """Send the 316-byte ControlPacket (magic 'KVIZ') to glviz over loopback UDP :8091."""
     try:
         spath = ""
         if SHADERS:
@@ -155,13 +157,15 @@ def send_control_packet():
         c1 = CURRENT_COLORS["c1"]
         c2 = CURRENT_COLORS["c2"]
         pkt = struct.pack(
-            "<I3f3fII256s",
+            "<I3f3fII256s3f3f",
             0x5A49564B,  # "KVIZ"
             float(c1[0]), float(c1[1]), float(c1[2]),
             float(c2[0]), float(c2[1]), float(c2[2]),
             SHADER_SEQ,
             HUD_SEQ,
             spath.encode("utf-8")[:255],
+            *map(float, CURRENT_COLORS["c3"]),
+            *map(float, CURRENT_COLORS["c4"]),
         )
         UDP_SOCK.sendto(pkt, UDP_TARGET)
     except Exception:
@@ -192,48 +196,73 @@ def load_shaders():
     SHADERS = items
 
 
-def extract_colors_from_cover():
-    """Extract two vibrant colors from moOde's current cover art."""
+def fetch_cover(uri: str):
+    """Cover art for one track as a PIL image, or None when moOde only has its placeholder."""
+    import io
+    import urllib.parse
+    import urllib.request
+    from PIL import Image
+    if not uri:
+        return None
+    url = "http://127.0.0.1/coverart.php/" + urllib.parse.quote(uri)
+    with urllib.request.urlopen(url, timeout=4) as r:
+        if "default" in r.geturl().rsplit("/", 1)[-1]:
+            return None
+        return Image.open(io.BytesIO(r.read())).convert("RGB")
+
+
+def palette_from_image(img):
+    """Pick four distinct colours from a cover, most characteristic first. None if it is black and white."""
+    from PIL import Image
+    px = np.asarray(img.resize((56, 56), Image.BOX), dtype=np.float32).reshape(-1, 3) / 255.0
+    # Opponent colour space: lightness, red-green, yellow-blue. Close enough to how different colours look.
+    def opp(c):
+        return np.stack([c.mean(-1), c[..., 0] - c[..., 1], (c[..., 0] + c[..., 1]) / 2 - c[..., 2]], -1) * (0.6, 1.3, 1.0)
+    pts = opp(px)
+    # k-means, seeded by farthest points so the same cover always gives the same colours
+    seeds = [int(np.argmax(np.abs(pts[:, 1]) + np.abs(pts[:, 2])))]
+    dist = ((pts - pts[seeds[0]]) ** 2).sum(1)
+    for _ in range(9):
+        seeds.append(int(dist.argmax()))
+        dist = np.minimum(dist, ((pts - pts[seeds[-1]]) ** 2).sum(1))
+    centres = pts[seeds].copy()
+    for _ in range(12):
+        label = ((pts[:, None] - centres[None]) ** 2).sum(2).argmin(1)
+        for k in range(len(centres)):
+            if (label == k).any():
+                centres[k] = pts[label == k].mean(0)
+    groups = [(px[label == k].mean(0), float((label == k).mean())) for k in range(len(centres)) if (label == k).sum() > 12]
+    cols = np.array([g[0] for g in groups])
+    share = np.array([g[1] for g in groups])
+    chroma = cols.max(1) - cols.min(1)
+    weight = np.sqrt(share) * chroma * np.clip(cols.max(1) * 3.0, 0, 1)
+    if chroma.max() < 0.10 or weight.max() < 0.03:
+        return None
+    picked = [int(weight.argmax())]
+    hue = opp(cols / np.maximum(cols.max(1, keepdims=True), 0.05))
+    while len(picked) < 4:
+        far = np.min([np.sqrt(((hue - hue[i]) ** 2).sum(1)) for i in picked], axis=0)
+        score = (weight + 0.04 * np.sqrt(share)) * np.clip(far - 0.12, 0, 0.7)
+        if score.max() <= 1e-4:
+            break
+        picked.append(int(score.argmax()))
+    out = []
+    for i in picked:
+        c = cols[i] * max(1.0, 0.45 / max(float(cols[i].max()), 1e-3))
+        out.append([round(float(v), 3) for v in np.clip(c, 0.03, 0.96)])
+    # A cover with few colours is filled out with lamplight and ochre, which suit the room.
+    for spare in ([0.92, 0.74, 0.52], [0.80, 0.52, 0.18], [0.45, 0.42, 0.40]):
+        if len(out) < 4:
+            out.append(spare)
+    return {f"c{i + 1}": c for i, c in enumerate(out)}
+
+
+def extract_colors_from_cover(uri: str):
     try:
-        proc = subprocess.run(
-            [
-                "ffmpeg", "-loglevel", "error",
-                "-i", "http://127.0.0.1/coverart.php",
-                "-vf", "scale=24:24",
-                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
-            ],
-            capture_output=True,
-            timeout=4,
-        )
-        if proc.returncode != 0 or len(proc.stdout) < 24 * 24 * 3:
-            return None
-        pixels = np.frombuffer(proc.stdout[: 24 * 24 * 3], dtype=np.uint8).reshape(-1, 3).astype(np.float32) / 255.0
-        mx = pixels.max(axis=1)
-        mn = pixels.min(axis=1)
-        sat = np.where(mx > 1e-4, (mx - mn) / mx, 0.0)
-        lum = 0.299 * pixels[:, 0] + 0.587 * pixels[:, 1] + 0.114 * pixels[:, 2]
-        score = sat * np.clip((lum - 0.08) * 3.0, 0.0, 1.0) * np.clip((0.92 - lum) * 3.0, 0.0, 1.0)
-        order = np.argsort(score)[::-1]
-        if score[order[0]] < 0.06:
-            return None
-        c1 = pixels[order[0]]
-        c2 = None
-        for idx in order[1:120]:
-            cand = pixels[idx]
-            if float(np.linalg.norm(cand - c1)) > 0.38 and score[idx] > 0.04:
-                c2 = cand
-                break
-        if c2 is None:
-            c2 = np.clip(np.array([c1[2], c1[0], c1[1]]) * 0.9 + 0.1, 0.1, 0.95)
-
-        def boost(c):
-            m = max(float(c.max()), 1e-4)
-            if m < 0.45:
-                c = c * (0.45 / m)
-            return [round(float(np.clip(x, 0.05, 0.96)), 3) for x in c]
-
-        return {"c1": boost(c1), "c2": boost(c2)}
-    except Exception:
+        img = fetch_cover(uri)
+        return palette_from_image(img) if img else None
+    except Exception as e:
+        print(f"cover colours failed for {uri!r}: {e}", flush=True)
         return None
 
 
@@ -244,7 +273,7 @@ async def mpd_metadata_loop():
     while True:
         try:
             proc = await asyncio.create_subprocess_exec(
-                "mpc", "-f", "%artist%\t%title%\t%album%", "status",
+                "mpc", "-f", "%artist%\t%title%\t%album%\t%file%", "status",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
             )
             out, _ = await proc.communicate()
@@ -254,6 +283,7 @@ async def mpd_metadata_loop():
                 artist = parts[0] if len(parts) > 0 else ""
                 title = parts[1] if len(parts) > 1 else ""
                 album = parts[2] if len(parts) > 2 else ""
+                uri = parts[3] if len(parts) > 3 else ""
                 state = "play" if "[playing]" in lines[1] else ("pause" if "[paused]" in lines[1] else "stop")
                 CURRENT_TRACK = {"artist": artist, "title": title, "album": album, "state": state}
                 key = f"{artist}|{album}|{title}"
@@ -262,10 +292,8 @@ async def mpd_metadata_loop():
                     await asyncio.to_thread(render_hud_rgba)
                     send_control_packet()
                     asyncio.create_task(asyncio.to_thread(prebuild_all_huds))
-                    colors = await asyncio.to_thread(extract_colors_from_cover)
-                    if colors:
-                        CURRENT_COLORS = colors
-                        send_control_packet()
+                    CURRENT_COLORS = await asyncio.to_thread(extract_colors_from_cover, uri) or DEFAULT_COLORS
+                    send_control_packet()
             else:
                 CURRENT_TRACK = {"artist": "", "title": "", "album": "", "state": "stop"}
             send_control_packet()
@@ -388,6 +416,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         render_hud_rgba()
         send_control_packet()
         send_http(200, "application/json", json.dumps({"ok": True, "count": len(SHADERS)}).encode())
+    elif path == "/api/colors":
+        send_http(200, "application/json", json.dumps({"track": CURRENT_TRACK, "colors": CURRENT_COLORS}).encode())
     elif path == "/api/fps":
         try:
             data = Path("/tmp/glviz_fps.json").read_bytes()

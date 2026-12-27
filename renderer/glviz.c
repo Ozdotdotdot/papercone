@@ -104,6 +104,7 @@ typedef struct {
     uint32_t shader_seq;
     uint32_t hud_seq;
     char shader_path[256];
+    float c3[3], c4[3];
 } ControlPacket;
 #pragma pack(pop)
 
@@ -111,6 +112,7 @@ typedef struct {
 typedef struct {
     pthread_mutex_t mtx;
     float bass, mid, high, energy, beat, flux;
+    float left, right; // per-channel level above ~250 Hz, so instruments show up more than the centred kick
     uint8_t fft[64];
     uint8_t wave[64];
     double last_audio_ts;
@@ -223,6 +225,7 @@ static void *audio_thread_fn(void *arg) {
     float bass_avg = 0.12f, agc = 0.22f;
     // 1st-order 140 Hz time-domain IIR lowpass for zero-window-delay kick detection!
     float lp_state = 0.0f;
+    float lp_ch[2] = {0.0f, 0.0f}, s_ch[2] = {0.0f, 0.0f};
     const float lp_alpha = 0.01975f; // 2*pi*140 / (44100 + 2*pi*140)
     double hop_avg = 2.00;
     uint32_t xruns = 0;
@@ -293,6 +296,7 @@ static void *audio_thread_fn(void *arg) {
             // so we NEVER run an FFT on stale audio after a jiffy burst!
             float sum_sq = 0.0f;
             float lp_sq = 0.0f;
+            float ch_sq[2] = {0.0f, 0.0f};
             int total_got = 0;
             const float inv32k = 1.0f / 65536.0f;
             for (int drains = 0; drains < 8; drains++) {
@@ -303,6 +307,11 @@ static void *audio_thread_fn(void *arg) {
                     sum_sq += s * s;
                     lp_state += lp_alpha * (s - lp_state);
                     lp_sq += lp_state * lp_state;
+                    for (int c = 0; c < 2; c++) {
+                        float x = (float)pcm_buf[i * 2 + c] * (1.0f / 32768.0f);
+                        lp_ch[c] += 0.0344f * (x - lp_ch[c]); // 250 Hz
+                        ch_sq[c] += (x - lp_ch[c]) * (x - lp_ch[c]);
+                    }
                 }
                 total_got += (int)got;
                 snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm);
@@ -380,6 +389,11 @@ static void *audio_thread_fn(void *arg) {
             s_energy += (e_raw  - s_energy) * ae;
             s_flux   += (fx_val - s_flux)   * af;
 
+            for (int c = 0; c < 2; c++) {
+                float v = sqrtf(ch_sq[c] / (float)total_got);
+                s_ch[c] += (v - s_ch[c]) * (1.0f - expf(-dt_sec / (v > s_ch[c] ? 0.015f : 0.150f)));
+            }
+
             // Ultra-snappy beat transient detector (zero FFT lag via b_val combining sub_rms + FFT!)
             bass_avg += (b_val - bass_avg) * (1.0f - expf(-dt_sec / 0.48f));
             if (b_val > bass_avg * 1.28f && b_val > 0.20f) {
@@ -422,6 +436,8 @@ static void *audio_thread_fn(void *arg) {
             g_audio.energy = s_energy;
             g_audio.beat = s_beat;
             g_audio.flux = s_flux;
+            g_audio.left = s_ch[0];
+            g_audio.right = s_ch[1];
             memcpy(g_audio.fft, fft_u8, 64);
             memcpy(g_audio.wave, wave_u8, 64);
             g_audio.last_audio_ts = t_now;
@@ -590,9 +606,10 @@ typedef struct {
     time_t mtime;
     GLuint prog;
     RenderMode mode;
+    int fixed_colors; // "// FIXED_COLORS" in the source: ignore the album cover
     int calm; // "// CALM" in the source: feed this shader softened bass/mid/high/energy/beat/flux
     GLint u_res, u_jitter, u_time, u_bass, u_mid, u_high, u_energy, u_beat, u_flux, u_c1, u_c2, u_audio, u_sincos;
-    GLint u_bands, u_level, u_flow;
+    GLint u_bands, u_level, u_flow, u_history, u_head, u_c3, u_c4;
 } ShaderProg;
 
 // ---------------- Slow signals for ambient shaders ----------------
@@ -601,21 +618,30 @@ typedef struct {
 //   u_bands  two vec4s, 8 bands low to high, each 0..1 relative to its own recent peak
 //   u_level  overall loudness, 0..1, several seconds of smoothing
 //   u_flow   a clock in seconds that runs at 0.4x in silence and 1x in loud music
+//   u_history, u_head  the last 8 seconds, so sound can travel across the picture:
+//            texture(u_history, vec2(u_head - seconds_ago / 8.0, 0.5)) = (left, right, bass, treble), each 0..1
 // Keep in step with tools/preview.py, which reimplements this for offline rendering.
 #define SLOW_BANDS 8
+#define HIST_N 256
+#define HIST_HZ 32
 typedef struct {
     float peak[SLOW_BANDS];
     float band[SLOW_BANDS];
     float level;
     double flow;
     float calm[6]; // bass, mid, high, energy, beat, flux
+    float hist_peak[3]; // left and right share one, so the balance between them survives
+    float hist_env[4];
+    double clock;
+    uint32_t hist_tick;
+    uint8_t hist[HIST_N * 4];
 } SlowState;
 
 static float ease_to(float cur, float target, float dt, float attack, float release) {
     return cur + (target - cur) * (1.0f - expf(-dt / (target > cur ? attack : release)));
 }
 
-static void slow_update(SlowState *s, const uint8_t fft[64], const float fast[6], float dt) {
+static void slow_update(SlowState *s, const uint8_t fft[64], const float fast[6], const float stereo[2], float dt) {
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
     for (int i = 0; i < SLOW_BANDS; i++) {
@@ -630,6 +656,23 @@ static void slow_update(SlowState *s, const uint8_t fft[64], const float fast[6]
     s->level = ease_to(s->level, fast[3], dt, 1.8f, 3.5f);
     s->flow += dt * (0.4 + 0.6 * s->level);
     for (int i = 0; i < 6; i++) s->calm[i] = ease_to(s->calm[i], fast[i] * (i < 4 ? 1.0f : 0.6f), dt, 0.18f, 0.80f);
+
+    const float raw[4] = {stereo[0], stereo[1], fast[0], fast[2]};
+    const float loudest[3] = {raw[0] > raw[1] ? raw[0] : raw[1], raw[2], raw[3]};
+    const float floors[3] = {0.01f, 0.15f, 0.10f};
+    for (int i = 0; i < 3; i++) s->hist_peak[i] = ease_to(s->hist_peak[i], loudest[i], dt, 0.25f, 12.0f);
+    for (int i = 0; i < 4; i++) {
+        int k = i < 2 ? 0 : i - 1;
+        float rel = raw[i] / (s->hist_peak[k] > floors[k] ? s->hist_peak[k] : floors[k]);
+        if (rel > 1.0f) rel = 1.0f;
+        s->hist_env[i] = ease_to(s->hist_env[i], rel * rel, dt, 0.05f, 0.22f);
+    }
+    s->clock += dt;
+    uint32_t tick = (uint32_t)(s->clock * HIST_HZ);
+    while (s->hist_tick < tick) {
+        s->hist_tick++;
+        for (int i = 0; i < 4; i++) s->hist[(s->hist_tick % HIST_N) * 4 + i] = (uint8_t)(s->hist_env[i] * 255.0f);
+    }
 }
 
 static ShaderProg g_cache[MAX_CACHED_SHADERS];
@@ -654,6 +697,7 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
         return 0;
     }
     RenderMode rm = force_direct ? MODE_DIRECT : parse_render_mode(frag_src);
+    int fixed_colors = strstr(frag_src, "\n// FIXED_COLORS") != NULL;
     int calm = strstr(frag_src, "\n// CALM") != NULL;
 
     char vpath[512];
@@ -679,6 +723,7 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
     out->prog     = p;
     out->mode     = rm;
     out->calm     = calm;
+    out->fixed_colors = fixed_colors;
     out->u_res    = glGetUniformLocation(p, "u_resolution");
     out->u_jitter = glGetUniformLocation(p, "u_jitter");
     out->u_time   = glGetUniformLocation(p, "u_time");
@@ -695,10 +740,15 @@ static int compile_into_slot(const char *frag_path, ShaderProg *out, int force_d
     out->u_bands  = glGetUniformLocation(p, "u_bands");
     out->u_level  = glGetUniformLocation(p, "u_level");
     out->u_flow   = glGetUniformLocation(p, "u_flow");
+    out->u_history = glGetUniformLocation(p, "u_history");
+    out->u_head   = glGetUniformLocation(p, "u_head");
+    out->u_c3     = glGetUniformLocation(p, "u_color3");
+    out->u_c4     = glGetUniformLocation(p, "u_color4");
 
     glUseProgram(p);
     if (out->u_audio >= 0)  glUniform1i(out->u_audio, 0);
     if (out->u_sincos >= 0) glUniform1i(out->u_sincos, 3);
+    if (out->u_history >= 0) glUniform1i(out->u_history, 4);
     fprintf(stderr, "glviz: compiled %s%s [%s]\n", frag_path, has_vert ? " (+vert)" : "", mode_name(rm));
     return 1;
 }
@@ -795,9 +845,15 @@ static void dump_framebuffer_ppm(int w, int h) {
     free(rgba);
 }
 
+// Same as DEFAULT_COLORS in server.py
+static const float DEFAULT_PALETTE[4][3] = {
+    {0.16f, 0.48f, 0.72f}, {0.88f, 0.42f, 0.28f}, {0.80f, 0.54f, 0.20f}, {0.92f, 0.80f, 0.62f}
+};
+
 static void bind_shader_uniforms(const ShaderProg *sp, int dw, int dh, float t,
                                  float b, float m, float h, float e, float bt, float fx,
-                                 const float c1[3], const float c2[3], const SlowState *slow) {
+                                 const float palette[4][3], const SlowState *slow) {
+    const float (*c)[3] = sp->fixed_colors ? DEFAULT_PALETTE : palette;
     if (sp->u_res >= 0)    glUniform2f(sp->u_res, (float)dw, (float)dh);
     if (sp->u_time >= 0)   glUniform1f(sp->u_time, t);
     if (sp->u_bass >= 0)   glUniform1f(sp->u_bass, b);
@@ -806,11 +862,14 @@ static void bind_shader_uniforms(const ShaderProg *sp, int dw, int dh, float t,
     if (sp->u_energy >= 0) glUniform1f(sp->u_energy, e);
     if (sp->u_beat >= 0)   glUniform1f(sp->u_beat, bt);
     if (sp->u_flux >= 0)   glUniform1f(sp->u_flux, fx);
-    if (sp->u_c1 >= 0)     glUniform3fv(sp->u_c1, 1, c1);
-    if (sp->u_c2 >= 0)     glUniform3fv(sp->u_c2, 1, c2);
+    if (sp->u_c1 >= 0)     glUniform3fv(sp->u_c1, 1, c[0]);
+    if (sp->u_c2 >= 0)     glUniform3fv(sp->u_c2, 1, c[1]);
+    if (sp->u_c3 >= 0)     glUniform3fv(sp->u_c3, 1, c[2]);
+    if (sp->u_c4 >= 0)     glUniform3fv(sp->u_c4, 1, c[3]);
     if (sp->u_bands >= 0)  glUniform4fv(sp->u_bands, 2, slow->band);
     if (sp->u_level >= 0)  glUniform1f(sp->u_level, slow->level);
     if (sp->u_flow >= 0)   glUniform1f(sp->u_flow, (float)fmod(slow->flow, 36000.0));
+    if (sp->u_head >= 0)   glUniform1f(sp->u_head, (float)(fmod(slow->clock * HIST_HZ, HIST_N) - 0.5) / HIST_N);
 }
 
 int main(int argc, char **argv) {
@@ -998,14 +1057,27 @@ int main(int argc, char **argv) {
     int warmup_needed = (sp && sp->mode != MODE_DIRECT) ? 1 : 0;
     scan_precompile_dir(init_shader);
 
-    float c1[3] = {0.16f, 0.48f, 0.72f}, c2[3] = {0.88f, 0.42f, 0.28f};
-    float tc1[3] = {0.16f, 0.48f, 0.72f}, tc2[3] = {0.88f, 0.42f, 0.28f};
+    float palette[4][3], palette_target[4][3];
+    memcpy(palette, DEFAULT_PALETTE, sizeof(palette));
+    memcpy(palette_target, DEFAULT_PALETTE, sizeof(palette_target));
     uint32_t cur_seq = 0, cur_hud_seq = 0, last_audio_seq = 0;
 
     uint8_t fft_snap[64];
     memset(fft_snap, 0, sizeof(fft_snap));
     SlowState slow;
     memset(&slow, 0, sizeof(slow));
+
+    // Ring buffer of recent sound on unit 4
+    uint32_t hist_uploaded = 0;
+    GLuint hist_tex = 0;
+    glGenTextures(1, &hist_tex);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, hist_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, HIST_N, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, slow.hist);
 
     double t0 = now_sec();
     double slow_t = t0;
@@ -1066,7 +1138,10 @@ int main(int argc, char **argv) {
         while ((n = recv(sock, raw_pkt, sizeof(raw_pkt), 0)) >= (ssize_t)sizeof(ControlPacket)) {
             ControlPacket *cp = (ControlPacket *)raw_pkt;
             if (cp->magic == 0x5A49564B) {
-                for (int i = 0; i < 3; i++) { tc1[i] = cp->c1[i]; tc2[i] = cp->c2[i]; }
+                memcpy(palette_target[0], cp->c1, sizeof(cp->c1));
+                memcpy(palette_target[1], cp->c2, sizeof(cp->c2));
+                memcpy(palette_target[2], cp->c3, sizeof(cp->c3));
+                memcpy(palette_target[3], cp->c4, sizeof(cp->c4));
                 if (cp->hud_seq != cur_hud_seq) {
                     cur_hud_seq = cp->hud_seq;
                     force_hud_reload = 1;
@@ -1106,18 +1181,17 @@ int main(int argc, char **argv) {
         }
 
         // Smooth album color transitions
-        for (int i = 0; i < 3; i++) {
-            c1[i] += (tc1[i] - c1[i]) * 0.035f;
-            c2[i] += (tc2[i] - c2[i]) * 0.035f;
-        }
+        for (int k = 0; k < 4; k++)
+            for (int i = 0; i < 3; i++) palette[k][i] += (palette_target[k][i] - palette[k][i]) * 0.035f;
 
         // LATE-LATCH freshest < 2.9 ms native C ALSA + FFT snapshot right before draw!
-        float b, m, h, e, bt, fx;
+        float b, m, h, e, bt, fx, stereo[2];
         uint8_t wave_snap[64];
         uint32_t a_seq, a_xruns;
         double a_ts, a_hop;
         pthread_mutex_lock(&g_audio.mtx);
         b = g_audio.bass; m = g_audio.mid; h = g_audio.high;
+        stereo[0] = g_audio.left; stereo[1] = g_audio.right;
         e = g_audio.energy; bt = g_audio.beat; fx = g_audio.flux;
         a_seq = g_audio.seq; a_ts = g_audio.last_audio_ts;
         a_hop = g_audio.hop_ms_avg; a_xruns = g_audio.xruns;
@@ -1143,7 +1217,13 @@ int main(int argc, char **argv) {
         if (a_ts > 0.0) audio_age_sum += (draw_start - a_ts) * 1000.0;
         float tf = (float)fmod(draw_start - t0, 36000.0);
         const float fast[6] = {b, m, h, e, bt, fx};
-        slow_update(&slow, fft_snap, fast, (float)(draw_start - slow_t));
+        slow_update(&slow, fft_snap, fast, stereo, (float)(draw_start - slow_t));
+        if (slow.hist_tick != hist_uploaded) {
+            hist_uploaded = slow.hist_tick;
+            glActiveTexture(GL_TEXTURE4);
+            glBindTexture(GL_TEXTURE_2D, hist_tex);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, HIST_N, 1, GL_RGBA, GL_UNSIGNED_BYTE, slow.hist);
+        }
         slow_t = draw_start;
         if (sp && sp->calm) {
             b = slow.calm[0]; m = slow.calm[1]; h = slow.calm[2];
@@ -1180,14 +1260,14 @@ int main(int argc, char **argv) {
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 glViewport(0, 0, dw, dh);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, palette, &slow);
                 if (sp->u_jitter >= 0) glUniform2f(sp->u_jitter, 0.0f, 0.0f);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             } else if (sp->mode == MODE_CB2) {
                 glBindFramebuffer(GL_FRAMEBUFFER, atlas_fbo);
                 glEnable(GL_SCISSOR_TEST);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, palette, &slow);
                 if (warmup_needed) {
                     for (int ox = 0; ox < 2; ox++) {
                         glScissor(ox * half_w, 0, half_w, dh);
@@ -1213,7 +1293,7 @@ int main(int argc, char **argv) {
                 glBindFramebuffer(GL_FRAMEBUFFER, atlas_fbo);
                 glEnable(GL_SCISSOR_TEST);
                 glUseProgram(sp->prog);
-                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, c1, c2, &slow);
+                bind_shader_uniforms(sp, dw, dh, tf, b, m, h, e, bt, fx, palette, &slow);
                 if (warmup_needed) {
                     for (int q = 0; q < 4; q++) {
                         int ox = bayer_ox[q], oy = bayer_oy[q];

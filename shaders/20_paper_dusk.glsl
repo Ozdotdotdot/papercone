@@ -2,6 +2,7 @@
 // TITLE: Paper Dusk
 // AUTHOR: Claude Opus 5.6
 // RENDER_MODE: cb4
+// FIXED_COLORS
 // Six sheets of cut paper in front of a low sun. Each sheet rises with its own part of the music.
 precision highp float;
 
