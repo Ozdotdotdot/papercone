@@ -1,0 +1,62 @@
+#!/bin/bash
+set -e
+DEV="/dev/cec1"
+PI_PHYS="2.5.0.0"
+BD_ADDR="4"
+BD_PHYS="2.4.0.0"
+
+send_bd_key() {
+  local key="$1"
+  cec-ctl -d "$DEV" --to "$BD_ADDR" --user-control-pressed "ui-cmd=$key" >/dev/null 2>&1 || true
+  sleep 0.12
+  cec-ctl -d "$DEV" --to "$BD_ADDR" --user-control-released >/dev/null 2>&1 || true
+}
+
+case "${1:-}" in
+  claim)
+    # Broadcast Active Source (2.5.0.0) so LG TV + Yamaha route directly to Pi Jukebox without waking Sony Blu-ray
+    cec-ctl -d "$DEV" --to 0 --image-view-on >/dev/null 2>&1 || true
+    sleep 0.2
+    cec-ctl -d "$DEV" --active-source "phys-addr=$PI_PHYS" >/dev/null 2>&1 || true
+    echo "cec=claimed($PI_PHYS)"
+    ;;
+  bluray)
+    case "${2:-}" in
+      power_on)
+        cec-ctl -d "$DEV" --set-stream-path "phys-addr=$BD_PHYS" >/dev/null 2>&1 || true
+        send_bd_key "power-on-function"
+        ;;
+      standby|power_off)
+        cec-ctl -d "$DEV" --to "$BD_ADDR" --standby >/dev/null 2>&1 || true
+        ;;
+      play)     send_bd_key "play" ;;
+      pause)    send_bd_key "pause" ;;
+      stop)     send_bd_key "stop" ;;
+      next)     send_bd_key "skip-forward" ;;
+      prev)     send_bd_key "skip-backward" ;;
+      eject)
+        # Try standard CEC Deck Control eject (atomic open/close); falls back cleanly if aborted
+        if cec-ctl -d "$DEV" --to "$BD_ADDR" --deck-control deck-control-mode=eject 2>&1 | grep -qi "Feature Abort"; then
+          send_bd_key "eject"
+        fi
+        ;;
+      menu)     send_bd_key "device-root-menu" ;;
+      top_menu) send_bd_key "media-top-menu" ;;
+      back)     send_bd_key "back" ;;
+      up)       send_bd_key "up" ;;
+      down)     send_bd_key "down" ;;
+      left)     send_bd_key "left" ;;
+      right)    send_bd_key "right" ;;
+      ok|select) send_bd_key "select" ;;
+      *)
+        echo "Unknown bluray cmd: ${2:-}" >&2
+        exit 1
+        ;;
+    esac
+    echo "bluray=${2:-}"
+    ;;
+  *)
+    echo "Usage: jukebox-cec [claim | bluray <cmd>]" >&2
+    exit 1
+    ;;
+esac

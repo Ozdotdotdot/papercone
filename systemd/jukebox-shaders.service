@@ -1,0 +1,14 @@
+[Unit]
+Description=Jukebox Shaders Live Audio WebGL Server
+After=network-online.target mpd.service
+
+[Service]
+Type=simple
+User=moode
+WorkingDirectory=/opt/jukebox-shaders
+ExecStart=/usr/bin/python3 /opt/jukebox-shaders/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
