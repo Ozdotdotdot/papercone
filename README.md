@@ -19,6 +19,7 @@ Music visualizers that look like cut paper, made for a dark room. They take thei
 | 7 | Bathyal Opal | GPT-6.2 Astra | |
 | 8 | Opalescent Veil | Muse Wonder | Calmed and dimmed to 68% |
 | 9 | Nocturne Prism | Muse Wonder | Calmed and dimmed to 70% |
+| 10 | Middle Shelf | Claude Opus 5.6 | Fills in the shelves between the real ones: books, a plant and a row of paper cones. Sound travels from the outer cones to the middle |
 
 Shaders play in filename order, and the first is the default. Retired ones (Bioluminescent Caustics, Prismatic Glass Tides, Lacuna, Skyspace, Tallow) are in the git history.
 
@@ -71,6 +72,7 @@ uv run --with moderngl --with numpy --with pillow \
 | Bathyal Opal | 18 | 73 | 1.08 |
 | Opalescent Veil | 23 | 48 | 0.28 |
 | Nocturne Prism | 20 | 49 | 0.27 |
+| Middle Shelf | 12 | 41 | 0.09 |
 
 ## Writing a shader
 
@@ -96,7 +98,7 @@ The renderer holds at most 16 shaders.
 
 The TV sits between two shelves, each with a speaker and a warm lamp, above a rust, ochre and cream rug. Beside those lamps a TV looks very blue: terracotta reads as pink, and cream as cold white. So light tones should be a deep amber (`LAMP` in `01_two_speakers.vert`), which looks like lamplight from the sofa. When a cover is black and white, the palette falls back to the rug's colours.
 
-Two Speakers draws its rings from where the speakers really stand, just outside the screen. If yours are elsewhere, change `LEFT` and `RIGHT` in `01_two_speakers.glsl`.
+Two Speakers draws its rings from where the speakers really stand, just outside the screen. If yours are elsewhere, change `LEFT` and `RIGHT` in `01_two_speakers.glsl`. Middle Shelf lines its shelves up with the real ones: `UPPER` and `LOWER` in `10_middle_shelf.glsl`.
 
 ## Similar projects
 
