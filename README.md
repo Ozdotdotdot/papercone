@@ -62,7 +62,7 @@ uv run --with moderngl --with numpy --with pillow \
 
 | | Mean | Brightest 1% | Pulse |
 |---|---|---|---|
-| Two Speakers | 18 | 40 | 0.11 |
+| Two Speakers | 19 | 44 | 0.08 |
 | Paper Dusk | 14 | 42 | 0.02 |
 | Moonwake | 12 | 49 | 0.05 |
 | Mitosis | 15 | 44 | 0.16 |
@@ -94,7 +94,9 @@ The renderer holds at most 16 shaders.
 
 ## Designing for the room
 
-The TV sits between two warm lamps and two speakers, above a rust, ochre and cream rug. Beside those lamps a TV looks very blue: terracotta reads as pink, and cream as cold white. So light tones should be a deep amber (`LAMP` in `01_two_speakers.vert`), which looks like lamplight from the sofa. When a cover is black and white, the palette falls back to the rug's colours.
+The TV sits between two shelves, each with a speaker and a warm lamp, above a rust, ochre and cream rug. Beside those lamps a TV looks very blue: terracotta reads as pink, and cream as cold white. So light tones should be a deep amber (`LAMP` in `01_two_speakers.vert`), which looks like lamplight from the sofa. When a cover is black and white, the palette falls back to the rug's colours.
+
+Two Speakers draws its rings from where the speakers really stand, just outside the screen. If yours are elsewhere, change `LEFT` and `RIGHT` in `01_two_speakers.glsl`.
 
 ## Similar projects
 

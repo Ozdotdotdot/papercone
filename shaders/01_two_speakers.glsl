@@ -20,8 +20,14 @@ out vec4 fragColor;
 const float RING = 0.118;   // ring width in screen heights
 const float TRAVEL = 0.42;  // speed of sound, in screen heights per second
 
-vec3 fan(float r, float side) {
-    vec4 h = texture(u_history, vec2(u_head - r / TRAVEL * 0.125, 0.5));
+// Where the speakers stand, in screen heights from the middle of the TV (its edges are at x = 0.889).
+// Measured from a photo of the room: change these if the speakers move.
+const vec2 LEFT = vec2(-1.50, -0.115), RIGHT = vec2(1.33, -0.115);
+const float EDGE = 0.889;
+
+// "near" is where the rings reach the screen, so sound appears there the moment it plays.
+vec3 fan(float r, float near, float side) {
+    vec4 h = texture(u_history, vec2(u_head - max(r - near, 0.0) / TRAVEL * 0.125, 0.5));
     float heard = mix(h.r, h.g, side) * 0.65 + h.b * 0.35;
     float s = r / RING - u_flow * 0.075 - heard * 0.36;
     float ring = floor(s);
@@ -39,15 +45,15 @@ vec3 fan(float r, float side) {
 
 void main() {
     float px = 1.6 / u_resolution.y;
-    float rl = length(v_p - vec2(-1.00, -0.36));
-    float rr = length(v_p - vec2( 1.00, -0.36));
+    float rl = length(v_p - LEFT);
+    float rr = length(v_p - RIGHT);
 
-    float edgeR = 1.08 + v_reach, edgeL = 0.93 + v_reach;
+    float edgeR = RIGHT.x + 0.08 + v_reach, edgeL = -LEFT.x - 0.07 + v_reach;
     float dr = rr - edgeR, dl = rl - edgeL;
     vec3 col = v_night * (1.0 - 0.45 * exp2(-max(dr, 0.0) * 22.0));
-    col = mix(fan(rr, 1.0), col, smoothstep(-px, 0.0, dr));
+    col = mix(fan(rr, RIGHT.x - EDGE, 1.0), col, smoothstep(-px, 0.0, dr));
     col *= 1.0 - 0.55 * exp2(-max(dl, 0.0) * 20.0);
-    col = mix(fan(rl, 0.0), col, smoothstep(-px, 0.0, dl));
+    col = mix(fan(rl, -LEFT.x - EDGE, 0.0), col, smoothstep(-px, 0.0, dl));
 
     // The room's two lamps, spilling in from either side.
     float lampL = exp2(-(v_p.x + 0.889) * 5.0), lampR = exp2((v_p.x - 0.889) * 5.0);
